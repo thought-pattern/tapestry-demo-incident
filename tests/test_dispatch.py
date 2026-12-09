@@ -43,6 +43,50 @@ class DispatchTests(unittest.TestCase):
         initialize(self.db)
         self.assertEqual(self.rows(), [(a, "north", "evt-1", "order-1")])
 
+    def test_duplicate_delivery_returns_same_id(self):
+        """Repeated deliveries with same tenant and event ID must return original ID."""
+        a = record_dispatch(self.db, "north", "evt-1", "order-1")
+        b = record_dispatch(self.db, "north", "evt-1", "order-1")
+        self.assertEqual(a, b)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_duplicate_delivery_different_tenants(self):
+        """Event IDs are only unique within a tenant."""
+        a = record_dispatch(self.db, "north", "evt-1", "order-1")
+        b = record_dispatch(self.db, "south", "evt-1", "order-1")
+        self.assertNotEqual(a, b)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_different_events_same_order(self):
+        """Different event IDs for the same order must remain distinct."""
+        a = record_dispatch(self.db, "north", "evt-1", "order-1")
+        b = record_dispatch(self.db, "north", "evt-2", "order-1")
+        self.assertNotEqual(a, b)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_duplicate_delivery_historical_duplicates(self):
+        """Use the earliest existing dispatch ID for an event if duplicates exist."""
+        # Manually insert duplicates to simulate historical state
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute(
+                "INSERT INTO dispatch_requests (tenant_id, event_id, order_id) VALUES (?, ?, ?)",
+                ("north", "evt-1", "order-1")
+            )
+            conn.execute(
+                "INSERT INTO dispatch_requests (tenant_id, event_id, order_id) VALUES (?, ?, ?)",
+                ("north", "evt-1", "order-1")
+            )
+            conn.commit()
+        
+        rows = self.rows()
+        earliest_id = rows[0][0]
+        
+        # Record dispatch should return the earliest ID
+        dispatch_id = record_dispatch(self.db, "north", "evt-1", "order-1")
+        self.assertEqual(dispatch_id, earliest_id)
+        # Should not create a new record
+        self.assertEqual(len(self.rows()), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
