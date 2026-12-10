@@ -30,7 +30,7 @@ def record_dispatch(
     if not all((tenant_id, event_id, order_id)):
         raise ValueError("tenant_id, event_id and order_id are required")
     
-    with closing(sqlite3.connect(db_path, timeout=30, isolation_level=None)) as connection:
+    with closing(sqlite3.connect(db_path, timeout=10, isolation_level=None)) as connection:
         connection.execute("BEGIN EXCLUSIVE")
         try:
             row = connection.execute(
@@ -57,5 +57,9 @@ def record_dispatch(
             connection.execute("COMMIT")
             return res_id
         except Exception:
-            connection.execute("ROLLBACK")
+            try:
+                connection.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                # Ignore "no transaction is active" to avoid masking the original exception
+                pass
             raise

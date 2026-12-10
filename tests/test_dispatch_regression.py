@@ -3,6 +3,7 @@ import tempfile
 import unittest
 import concurrent.futures
 from pathlib import Path
+from unittest.mock import patch, MagicMock
 from dispatch.store import initialize, record_dispatch
 from dispatch.webhooks import accept_delivery
 
@@ -113,6 +114,27 @@ class DispatchRegressionTests(unittest.TestCase):
         id2 = record_dispatch(self.db, "south", event, order)
         
         self.assertNotEqual(id1, id2)
+
+    @patch('dispatch.store.sqlite3.connect')
+    def test_rollback_does_not_mask_original_exception(self, mock_connect):
+        """Verify that a failure during ROLLBACK does not mask the original database exception."""
+        mock_conn = MagicMock()
+        mock_connect.return_value = mock_conn
+        
+        # Setup execute to: 
+        # 1. Succeed for BEGIN EXCLUSIVE
+        # 2. Raise ValueError for the SELECT query
+        # 3. Raise sqlite3.OperationalError for the ROLLBACK call
+        mock_conn.execute.side_effect = [
+            None, # BEGIN EXCLUSIVE
+            ValueError("Original Error"), # SELECT
+            sqlite3.OperationalError("no transaction is active") # ROLLBACK
+        ]
+        
+        with self.assertRaises(ValueError) as cm:
+            record_dispatch(self.db, "tenant", "event", "order")
+        
+        self.assertEqual(str(cm.exception), "Original Error")
 
 if __name__ == "__main__":
     unittest.main()
