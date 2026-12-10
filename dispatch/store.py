@@ -33,8 +33,8 @@ def record_dispatch(
     # Use isolation_level=None to manage transactions manually with BEGIN IMMEDIATE
     # This prevents race conditions during concurrent check-and-insert operations
     with closing(sqlite3.connect(db_path, timeout=10, isolation_level=None)) as connection:
-        connection.execute("BEGIN IMMEDIATE")
         try:
+            connection.execute("BEGIN IMMEDIATE")
             cursor = connection.execute(
                 "SELECT id FROM dispatch_requests WHERE tenant_id = ? AND event_id = ? ORDER BY id ASC LIMIT 1",
                 (tenant_id, event_id),
@@ -55,5 +55,6 @@ def record_dispatch(
             connection.execute("COMMIT")
             return res
         except Exception:
-            connection.execute("ROLLBACK")
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
