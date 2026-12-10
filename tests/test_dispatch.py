@@ -120,6 +120,26 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(id1, id2)
         self.assertEqual(len(self.rows()), 1)
 
+    def test_idempotency_concurrent_multiprocessing(self):
+        tenant, event, order = "north", "evt-multi-proc", "order-multi-proc"
+        num_processes = 10
+        q = multiprocessing.Queue()
+        
+        processes = [
+            multiprocessing.Process(target=_record_dispatch_worker, args=(self.db, tenant, event, order, q))
+            for _ in range(num_processes)
+        ]
+        
+        for p in processes: p.start()
+        
+        results = [q.get() for _ in range(num_processes)]
+        for p in processes: p.join()
+        
+        # All should have succeeded and returned the same ID
+        self.assertTrue(all(isinstance(r, int) for r in results))
+        self.assertEqual(len(set(results)), 1)
+        self.assertEqual(len(self.rows()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
