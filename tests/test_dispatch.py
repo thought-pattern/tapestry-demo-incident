@@ -107,21 +107,21 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(len(self.rows()), 1)
 
     def test_idempotency_process_restart(self):
-        # First delivery (Process 1)
-        id1 = record_dispatch(self.db, "north", "evt-restart", "order-restart")
+        # Process 1: First delivery
+        q1 = multiprocessing.Queue()
+        p1 = multiprocessing.Process(target=_record_dispatch_worker, args=(self.db, "north", "evt-restart", "order-restart", q1))
+        p1.start()
+        id1 = q1.get(timeout=5)
+        p1.join()
+        self.assertEqual(p1.exitcode, 0, f"Process 1 exited with non-zero code {p1.exitcode}")
         
-        # Second delivery (Process 2 - Simulating restart)
-        q = multiprocessing.Queue()
-        p = multiprocessing.Process(target=_record_dispatch_worker, args=(self.db, "north", "evt-restart", "order-restart", q))
-        p.start()
-        
-        try:
-            id2 = q.get(timeout=5)
-        except Exception as e:
-            id2 = e
-            
-        p.join()
-        self.assertEqual(p.exitcode, 0, f"Process {p.pid} exited with non-zero code {p.exitcode}")
+        # Process 2: Second delivery (Simulating restart after Process 1 terminated)
+        q2 = multiprocessing.Queue()
+        p2 = multiprocessing.Process(target=_record_dispatch_worker, args=(self.db, "north", "evt-restart", "order-restart", q2))
+        p2.start()
+        id2 = q2.get(timeout=5)
+        p2.join()
+        self.assertEqual(p2.exitcode, 0, f"Process 2 exited with non-zero code {p2.exitcode}")
         
         self.assertEqual(id1, id2)
         self.assertEqual(len(self.rows()), 1)
