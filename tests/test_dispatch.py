@@ -162,6 +162,37 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(len(set(results)), 1, "Concurrent delivery produced multiple dispatch IDs")
         self.assertEqual(len(self.rows()), 1, "Concurrent delivery created multiple database records")
 
+    def test_locking_behavior(self):
+        # Simulate another connection holding an immediate lock
+        # Use a separate connection to hold the lock
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            
+            results = []
+            def worker():
+                try:
+                    # record_dispatch should try to BEGIN IMMEDIATE and timeout (10s)
+                    record_dispatch(self.db, "lock-tenant", "lock-event", "lock-order")
+                    results.append("success")
+                except sqlite3.OperationalError as e:
+                    results.append(e)
+                except Exception as e:
+                    results.append(e)
+
+            t = threading.Thread(target=worker)
+            t.start()
+            # Wait slightly longer than the timeout in store.py (10s)
+            t.join(timeout=12)
+            
+            # Since we still hold the lock in the main thread, worker should have failed with OperationalError
+            self.assertTrue(len(results) > 0, "Worker did not produce a result")
+            self.assertIsInstance(results[0], sqlite3.OperationalError)
+            self.assertIn("locked", str(results[0]).lower())
+        finally:
+            conn.rollback()
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()
