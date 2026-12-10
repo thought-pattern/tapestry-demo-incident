@@ -31,6 +31,20 @@ def record_dispatch(
         raise ValueError("tenant_id, event_id and order_id are required")
     with closing(sqlite3.connect(db_path, timeout=10)) as connection:
         with connection:
+            # Use a write lock immediately to prevent concurrent duplicates
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                """
+                SELECT id FROM dispatch_requests 
+                WHERE tenant_id = ? AND event_id = ? 
+                ORDER BY id ASC LIMIT 1
+                """,
+                (tenant_id, event_id),
+            )
+            row = cursor.fetchone()
+            if row:
+                return int(row[0])
+
             cursor = connection.execute(
                 """
                 INSERT INTO dispatch_requests (tenant_id, event_id, order_id)
