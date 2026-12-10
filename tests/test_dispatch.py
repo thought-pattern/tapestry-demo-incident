@@ -1,11 +1,21 @@
 import sqlite3
 import tempfile
 import unittest
+import threading
+import multiprocessing
 from contextlib import closing
 from pathlib import Path
 
 from dispatch.store import initialize, record_dispatch
 from dispatch.webhooks import accept_delivery
+
+
+def _record_dispatch_worker(db, tenant, event, order, queue):
+    try:
+        res = record_dispatch(db, tenant, event, order)
+        queue.put(res)
+    except Exception as e:
+        queue.put(e)
 
 
 class DispatchTests(unittest.TestCase):
@@ -42,6 +52,73 @@ class DispatchTests(unittest.TestCase):
         a = record_dispatch(self.db, "north", "evt-1", "order-1")
         initialize(self.db)
         self.assertEqual(self.rows(), [(a, "north", "evt-1", "order-1")])
+
+    def test_idempotency_single_threaded(self):
+        # First call
+        id1 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        # Second call (same tenant, same event)
+        id2 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        self.assertEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_idempotency_different_tenants_same_event(self):
+        id1 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        id2 = record_dispatch(self.db, "south", "evt-1", "order-2")
+        self.assertNotEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_idempotency_same_tenant_different_events(self):
+        id1 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        id2 = record_dispatch(self.db, "north", "evt-2", "order-1")
+        self.assertNotEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_idempotency_historical_duplicates(self):
+        # Manually insert duplicates to simulate historical data
+        with closing(sqlite3.connect(self.db)) as conn:
+            with conn:
+                conn.execute("INSERT INTO dispatch_requests (tenant_id, event_id, order_id) VALUES (?, ?, ?)", 
+                             ("north", "evt-1", "order-1")) # id 1
+                conn.execute("INSERT INTO dispatch_requests (tenant_id, event_id, order_id) VALUES (?, ?, ?)", 
+                             ("north", "evt-1", "order-1")) # id 2
+        
+        # Should return the earliest id (1)
+        id_ret = record_dispatch(self.db, "north", "evt-1", "order-1")
+        self.assertEqual(id_ret, 1)
+        # Should not create another record
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_idempotency_concurrent_delivery(self):
+        results = []
+        def call_record():
+            try:
+                res = record_dispatch(self.db, "north", "evt-concurrent", "order-concurrent")
+                results.append(res)
+            except Exception as e:
+                results.append(e)
+
+        threads = [threading.Thread(target=call_record) for _ in range(10)]
+        for t in threads: t.start()
+        for t in threads: t.join()
+
+        # All should have succeeded and returned the same ID
+        self.assertTrue(all(isinstance(r, int) for r in results))
+        self.assertEqual(len(set(results)), 1)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_idempotency_process_restart(self):
+        # First delivery (Process 1)
+        id1 = record_dispatch(self.db, "north", "evt-restart", "order-restart")
+        
+        # Second delivery (Process 2 - Simulating restart)
+        q = multiprocessing.Queue()
+        p = multiprocessing.Process(target=_record_dispatch_worker, args=(self.db, "north", "evt-restart", "order-restart", q))
+        p.start()
+        id2 = q.get()
+        p.join()
+        
+        self.assertEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 1)
 
 
 if __name__ == "__main__":
