@@ -114,8 +114,14 @@ class DispatchTests(unittest.TestCase):
         q = multiprocessing.Queue()
         p = multiprocessing.Process(target=_record_dispatch_worker, args=(self.db, "north", "evt-restart", "order-restart", q))
         p.start()
-        id2 = q.get()
+        
+        try:
+            id2 = q.get(timeout=5)
+        except Exception as e:
+            id2 = e
+            
         p.join()
+        self.assertEqual(p.exitcode, 0, f"Process {p.pid} exited with non-zero code {p.exitcode}")
         
         self.assertEqual(id1, id2)
         self.assertEqual(len(self.rows()), 1)
@@ -132,11 +138,20 @@ class DispatchTests(unittest.TestCase):
         
         for p in processes: p.start()
         
-        results = [q.get() for _ in range(num_processes)]
-        for p in processes: p.join()
+        results = []
+        for _ in range(num_processes):
+            try:
+                results.append(q.get(timeout=5))
+            except Exception as e:
+                results.append(e)
+        
+        for p in processes:
+            p.join()
+            self.assertEqual(p.exitcode, 0, f"Process {p.pid} exited with non-zero code {p.exitcode}")
         
         # All should have succeeded and returned the same ID
-        self.assertTrue(all(isinstance(r, int) for r in results))
+        self.assertTrue(all(isinstance(r, int) for r in results), 
+                        f"Some processes failed: {[r for r in results if not isinstance(r, int)]}")
         self.assertEqual(len(set(results)), 1)
         self.assertEqual(len(self.rows()), 1)
 
