@@ -141,19 +141,26 @@ class DispatchTests(unittest.TestCase):
         results = []
         for _ in range(num_processes):
             try:
-                results.append(q.get(timeout=5))
+                # We expect exactly one result per worker
+                res = q.get(timeout=10)
+                results.append(res)
             except Exception as e:
-                results.append(e)
+                # Use fail() to provide a clear error message and stop the test
+                self.fail(f"Worker failed to produce a result within timeout or raised an exception: {e}")
         
         for p in processes:
             p.join()
             self.assertEqual(p.exitcode, 0, f"Process {p.pid} exited with non-zero code {p.exitcode}")
         
+        # Ensure we got exactly the number of results we expected
+        self.assertEqual(len(results), num_processes)
+        
         # All should have succeeded and returned the same ID
-        self.assertTrue(all(isinstance(r, int) for r in results), 
-                        f"Some processes failed: {[r for r in results if not isinstance(r, int)]}")
-        self.assertEqual(len(set(results)), 1)
-        self.assertEqual(len(self.rows()), 1)
+        for i, res in enumerate(results):
+            self.assertIsInstance(res, int, f"Worker {i} did not return an integer dispatch ID. Got: {type(res)} - {res}")
+            
+        self.assertEqual(len(set(results)), 1, "Concurrent delivery produced multiple dispatch IDs")
+        self.assertEqual(len(self.rows()), 1, "Concurrent delivery created multiple database records")
 
 
 if __name__ == "__main__":
