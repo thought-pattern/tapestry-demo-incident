@@ -43,6 +43,50 @@ class DispatchTests(unittest.TestCase):
         initialize(self.db)
         self.assertEqual(self.rows(), [(a, "north", "evt-1", "order-1")])
 
+    def test_idempotency(self):
+        a = record_dispatch(self.db, "t1", "e1", "o1")
+        b = record_dispatch(self.db, "t1", "e1", "o1")
+        self.assertEqual(a, b)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_historical_duplicates(self):
+        # Manually insert historical duplicates
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("INSERT INTO dispatch_requests (id, tenant_id, event_id, order_id) VALUES (10, 't1', 'e1', 'o1')")
+            conn.execute("INSERT INTO dispatch_requests (id, tenant_id, event_id, order_id) VALUES (20, 't1', 'e1', 'o1')")
+            conn.commit()
+        
+        # Should return the earliest ID and not create a new one
+        res = record_dispatch(self.db, "t1", "e1", "o1")
+        self.assertEqual(res, 10)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_tenant_isolation(self):
+        a = record_dispatch(self.db, "t1", "e1", "o1")
+        b = record_dispatch(self.db, "t2", "e1", "o1")
+        self.assertNotEqual(a, b)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_event_distinction(self):
+        a = record_dispatch(self.db, "t1", "e1", "o1")
+        b = record_dispatch(self.db, "t1", "e2", "o1")
+        self.assertNotEqual(a, b)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_concurrent_delivery(self):
+        import concurrent.futures
+        
+        def call_record():
+            # Using a separate connection inside record_dispatch
+            return record_dispatch(self.db, "t1", "e1", "o1")
+            
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
+            futures = [executor.submit(call_record) for _ in range(20)]
+            results = [f.result() for f in futures]
+            
+        self.assertEqual(len(set(results)), 1)
+        self.assertEqual(len(self.rows()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
