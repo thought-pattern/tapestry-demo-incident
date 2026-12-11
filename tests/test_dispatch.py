@@ -1,6 +1,8 @@
 import sqlite3
 import tempfile
 import unittest
+import sys
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -57,11 +59,23 @@ class DispatchTests(unittest.TestCase):
         # First delivery
         id1 = record_dispatch(self.db, "north", "evt-restart", "order-restart")
         
-        # Simulate process restart by re-initializing the store
-        initialize(self.db)
+        # Simulate process restart by running the second delivery in a separate subprocess
+        script = (
+            f"import sys; import os; "
+            f"sys.path.append(os.path.abspath('tapestry-demo-incident')); "
+            f"from dispatch.store import record_dispatch; "
+            f"print(record_dispatch(r'{self.db}', 'north', 'evt-restart', 'order-restart'))"
+        )
         
-        # Duplicate delivery after restart
-        id2 = record_dispatch(self.db, "north", "evt-restart", "order-restart")
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True, text=True
+        )
+        
+        if result.returncode != 0:
+            self.fail(f"Subprocess failed: {result.stderr}")
+        
+        id2 = int(result.stdout.strip())
         
         self.assertEqual(id1, id2)
         self.assertEqual(len(self.rows()), 1)
