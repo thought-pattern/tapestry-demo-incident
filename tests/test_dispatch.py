@@ -49,6 +49,36 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(a, b)
         self.assertEqual(len(self.rows()), 1)
 
+    def test_idempotency_across_restarts(self):
+        import subprocess
+        import sys
+        import os
+
+        # Initial record created by this process
+        first_id = record_dispatch(self.db, "t1", "e1", "o1")
+        
+        # Use a subprocess to simulate a new process taking over
+        db_path = str(self.db.absolute())
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        
+        script = f"""
+from dispatch.store import record_dispatch
+import sys
+print(record_dispatch(r'{db_path}', 't1', 'e1', 'o1'))
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONPATH": repo_root}
+        )
+        
+        self.assertEqual(result.returncode, 0, f"Subprocess failed: {result.stderr}")
+        second_id = int(result.stdout.strip())
+        
+        self.assertEqual(first_id, second_id)
+        self.assertEqual(len(self.rows()), 1)
+
     def test_historical_duplicates(self):
         # Manually insert historical duplicates
         with closing(sqlite3.connect(self.db)) as conn:
