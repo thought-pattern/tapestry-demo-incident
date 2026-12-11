@@ -37,14 +37,17 @@ def record_dispatch(
         try:
             # Use the earliest existing dispatch ID for this tenant and event
             cursor = connection.execute(
-                "SELECT id FROM dispatch_requests WHERE tenant_id = ? AND event_id = ? ORDER BY id LIMIT 1",
+                "SELECT id, order_id FROM dispatch_requests WHERE tenant_id = ? AND event_id = ? ORDER BY id LIMIT 1",
                 (tenant_id, event_id),
             )
             row = cursor.fetchone()
             if row:
-                dispatch_id = int(row[0])
+                dispatch_id, stored_order_id = row
+                if stored_order_id != order_id:
+                    raise ValueError(f"conflicting order_id: expected {stored_order_id}, got {order_id}")
+                
                 connection.execute("COMMIT")
-                return dispatch_id
+                return int(dispatch_id)
             
             # Create a new record if no existing one is found
             cursor = connection.execute(

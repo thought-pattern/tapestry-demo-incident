@@ -121,6 +121,19 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(id1, id2, "Second delivery after 'restart' should return the same ID")
         self.assertEqual(len(self.rows()), 1, "No duplicate record should have been created")
 
+    def test_conflicting_order_id_raises_error(self):
+        """A delivery with same tenant and event ID but different order ID should raise ValueError."""
+        # First delivery
+        id1 = record_dispatch(self.db, "north", "evt-conflict", "order-1")
+        
+        # Second delivery with same tenant/event but different order
+        with self.assertRaises(ValueError) as cm:
+            record_dispatch(self.db, "north", "evt-conflict", "order-2")
+        
+        self.assertIn("conflicting order_id", str(cm.exception).lower())
+        # Ensure no new record was created
+        self.assertEqual(len(self.rows()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
