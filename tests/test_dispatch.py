@@ -43,6 +43,65 @@ class DispatchTests(unittest.TestCase):
         initialize(self.db)
         self.assertEqual(self.rows(), [(a, "north", "evt-1", "order-1")])
 
+    def test_deduplicates_after_restart(self):
+        # Record a dispatch, simulate restart (re-initialize), then record again
+        id1 = record_dispatch(self.db, "north", "evt-restart", "order-restart")
+        initialize(self.db)
+        id2 = record_dispatch(self.db, "north", "evt-restart", "order-restart")
+        self.assertEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_deduplicates_same_tenant_event(self):
+        id1 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        id2 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        self.assertEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_allows_same_event_different_tenant(self):
+        id1 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        id2 = record_dispatch(self.db, "south", "evt-1", "order-2")
+        self.assertNotEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_allows_same_order_different_event(self):
+        id1 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        id2 = record_dispatch(self.db, "north", "evt-2", "order-1")
+        self.assertNotEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_returns_earliest_id_for_historical_duplicates(self):
+        # Manually insert duplicates to simulate historical data
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute(
+                "INSERT INTO dispatch_requests (id, tenant_id, event_id, order_id) VALUES (10, 'north', 'evt-1', 'order-1')"
+            )
+            conn.execute(
+                "INSERT INTO dispatch_requests (id, tenant_id, event_id, order_id) VALUES (20, 'north', 'evt-1', 'order-1')"
+            )
+            conn.commit()
+        
+        # Now try to record it again
+        res = record_dispatch(self.db, "north", "evt-1", "order-1")
+        self.assertEqual(res, 10)
+        # Ensure no new record was created
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_concurrent_deduplication(self):
+        import concurrent.futures
+        
+        def task():
+            return record_dispatch(self.db, "north", "evt-conc", "order-conc")
+        
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
+            results = list(executor.map(lambda f: f(), [task]*20))
+            
+        self.assertEqual(len(set(results)), 1)
+        with closing(sqlite3.connect(self.db)) as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM dispatch_requests WHERE event_id = 'evt-conc'"
+            ).fetchone()[0]
+            self.assertEqual(count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
