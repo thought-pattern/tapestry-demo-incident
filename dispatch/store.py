@@ -30,12 +30,29 @@ def record_dispatch(
     if not all((tenant_id, event_id, order_id)):
         raise ValueError("tenant_id, event_id and order_id are required")
     with closing(sqlite3.connect(db_path, timeout=10)) as connection:
-        with connection:
+        # Use BEGIN IMMEDIATE to ensure concurrency control. This prevents a race condition
+        # where multiple concurrent attempts to record the same event both see no
+        # existing record and both perform an INSERT.
+        connection.execute("BEGIN IMMEDIATE")
+        try:
             cursor = connection.execute(
-                """
-                INSERT INTO dispatch_requests (tenant_id, event_id, order_id)
-                VALUES (?, ?, ?)
-                """,
-                (tenant_id, event_id, order_id),
+                "SELECT MIN(id) FROM dispatch_requests WHERE tenant_id = ? AND event_id = ?",
+                (tenant_id, event_id),
             )
-            return int(cursor.lastrowid)
+            row = cursor.fetchone()
+            if row and row[0] is not None:
+                dispatch_id = row[0]
+            else:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO dispatch_requests (tenant_id, event_id, order_id)
+                    VALUES (?, ?, ?)
+                    """,
+                    (tenant_id, event_id, order_id),
+                )
+                dispatch_id = int(cursor.lastrowid)
+            connection.commit()
+            return dispatch_id
+        except Exception:
+            connection.rollback()
+            raise

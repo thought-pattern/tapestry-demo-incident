@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -42,6 +43,82 @@ class DispatchTests(unittest.TestCase):
         a = record_dispatch(self.db, "north", "evt-1", "order-1")
         initialize(self.db)
         self.assertEqual(self.rows(), [(a, "north", "evt-1", "order-1")])
+
+    def test_duplicate_delivery_returns_original_id_and_no_new_record(self):
+        # First delivery
+        id1 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        # Duplicate delivery
+        id2 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        
+        self.assertEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_duplicate_delivery_persists_after_restart(self):
+        # First delivery
+        id1 = record_dispatch(self.db, "north", "evt-restart", "order-restart")
+        
+        # Simulate process restart by re-initializing the store
+        initialize(self.db)
+        
+        # Duplicate delivery after restart
+        id2 = record_dispatch(self.db, "north", "evt-restart", "order-restart")
+        
+        self.assertEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_different_tenants_same_event_id_are_distinct(self):
+        id1 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        id2 = record_dispatch(self.db, "south", "evt-1", "order-2")
+        
+        self.assertNotEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_different_events_same_order_are_distinct(self):
+        id1 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        id2 = record_dispatch(self.db, "north", "evt-2", "order-1")
+        
+        self.assertNotEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_historical_duplicates_preserved_and_earliest_used(self):
+        # Manually create historical duplicates
+        with closing(sqlite3.connect(self.db)) as conn:
+            with conn:
+                conn.execute(
+                    "INSERT INTO dispatch_requests (tenant_id, event_id, order_id) VALUES (?, ?, ?)",
+                    ("north", "evt-1", "order-1")
+                )
+                id_first = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+                conn.execute(
+                    "INSERT INTO dispatch_requests (tenant_id, event_id, order_id) VALUES (?, ?, ?)",
+                    ("north", "evt-1", "order-1")
+                )
+                id_second = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        # New delivery for the same event should return the earliest ID
+        id_new = record_dispatch(self.db, "north", "evt-1", "order-1")
+        
+        self.assertEqual(id_new, id_first)
+        self.assertEqual(len(self.rows()), 2) # Existing are preserved, no new one created
+
+    def test_concurrent_delivery(self):
+        tenant, event, order = "north", "evt-concurrent", "order-concurrent"
+        
+        def do_dispatch():
+            return record_dispatch(self.db, tenant, event, order)
+
+        with ThreadPoolExecutor(max_workers=10) as executor:
+            # Fire many concurrent requests
+            futures = [executor.submit(do_dispatch) for _ in range(50)]
+            results = [f.result() for f in futures]
+
+        # All should return the same ID
+        first_id = results[0]
+        for rid in results:
+            self.assertEqual(rid, first_id)
+        
+        # Only one record should exist in the DB
+        self.assertEqual(len(self.rows()), 1)
 
 
 if __name__ == "__main__":
