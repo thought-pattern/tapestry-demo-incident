@@ -98,6 +98,29 @@ class DispatchTests(unittest.TestCase):
         
         self.assertEqual(len(self.rows()), 1)
 
+    def test_fix_persists_across_restarts(self):
+        """Verify that idempotency is maintained across separate connection lifecycles."""
+        payload = {"tenant_id": "north", "event_id": "evt-restart", "order_id": "order-restart"}
+        
+        # First delivery: opens connection, writes, closes connection
+        id1 = accept_delivery(self.db, payload)
+        
+        # Explicitly verify that the record is persisted on disk using a fresh connection
+        # to simulate that the original process memory is gone and we are relying on the DB.
+        with closing(sqlite3.connect(self.db)) as conn:
+            row = conn.execute(
+                "SELECT id FROM dispatch_requests WHERE tenant_id = ? AND event_id = ?",
+                (payload['tenant_id'], payload['event_id'])
+            ).fetchone()
+            self.assertIsNotNone(row, "Record should be persisted on disk")
+            self.assertEqual(row[0], id1, "Persisted ID should match the returned ID")
+        
+        # Second delivery: simulate a new process start
+        id2 = accept_delivery(self.db, payload)
+        
+        self.assertEqual(id1, id2, "Second delivery after 'restart' should return the same ID")
+        self.assertEqual(len(self.rows()), 1, "No duplicate record should have been created")
+
 
 if __name__ == "__main__":
     unittest.main()
