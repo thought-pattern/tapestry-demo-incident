@@ -59,10 +59,15 @@ class DispatchTests(unittest.TestCase):
         # First delivery
         id1 = record_dispatch(self.db, "north", "evt-restart", "order-restart")
         
+        # Derive the repository root path dynamically
+        # The test is in tapestry-demo-incident/tests/test_dispatch.py
+        # The root is tapestry-demo-incident/
+        repo_root = Path(__file__).resolve().parents[1]
+        
         # Simulate process restart by running the second delivery in a separate subprocess
         script = (
-            f"import sys; import os; "
-            f"sys.path.append(os.path.abspath('tapestry-demo-incident')); "
+            f"import sys; "
+            f"sys.path.append(r'{repo_root}'); "
             f"from dispatch.store import record_dispatch; "
             f"print(record_dispatch(r'{self.db}', 'north', 'evt-restart', 'order-restart'))"
         )
