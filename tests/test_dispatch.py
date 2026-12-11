@@ -86,10 +86,17 @@ print(record_dispatch(r'{db_path}', 't1', 'e1', 'o1'))
             conn.execute("INSERT INTO dispatch_requests (id, tenant_id, event_id, order_id) VALUES (20, 't1', 'e1', 'o1')")
             conn.commit()
         
+        # Capture state before calling record_dispatch
+        rows_before = self.rows()
+        
         # Should return the earliest ID and not create a new one
         res = record_dispatch(self.db, "t1", "e1", "o1")
+        
+        # Assert return value
         self.assertEqual(res, 10)
-        self.assertEqual(len(self.rows()), 2)
+        
+        # Assert state is exactly the same as before (preservation)
+        self.assertEqual(self.rows(), rows_before, "Existing records were modified or new records were added")
 
     def test_tenant_isolation(self):
         a = record_dispatch(self.db, "t1", "e1", "o1")
