@@ -43,6 +43,55 @@ class DispatchTests(unittest.TestCase):
         initialize(self.db)
         self.assertEqual(self.rows(), [(a, "north", "evt-1", "order-1")])
 
+    def test_deduplicates_repeated_deliveries(self):
+        payload = {
+            "tenant_id": "north", "event_id": "evt-1", "order_id": "order-1"
+        }
+        id1 = accept_delivery(self.db, payload)
+        id2 = accept_delivery(self.db, payload)
+        self.assertEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_distinguishes_events_per_tenant(self):
+        # Same event ID, different tenants
+        id1 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        id2 = record_dispatch(self.db, "south", "evt-1", "order-2")
+        self.assertNotEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_distinguishes_events_for_same_order(self):
+        # Different event IDs, same order, same tenant
+        id1 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        id2 = record_dispatch(self.db, "north", "evt-2", "order-1")
+        self.assertNotEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_preserves_historical_duplicates_and_returns_earliest(self):
+        # Manually insert duplicates to simulate historical state
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute(
+                "INSERT INTO dispatch_requests (tenant_id, event_id, order_id) VALUES (?, ?, ?)",
+                ("north", "evt-1", "order-1")
+            )
+            conn.execute(
+                "INSERT INTO dispatch_requests (tenant_id, event_id, order_id) VALUES (?, ?, ?)",
+                ("north", "evt-1", "order-1")
+            )
+            conn.commit()
+
+        # Get the ID of the first record
+        with closing(sqlite3.connect(self.db)) as conn:
+            first_id = conn.execute(
+                "SELECT id FROM dispatch_requests WHERE tenant_id='north' AND event_id='evt-1' ORDER BY id ASC LIMIT 1"
+            ).fetchone()[0]
+
+        # Attempt to record the same delivery
+        res_id = record_dispatch(self.db, "north", "evt-1", "order-1")
+        
+        self.assertEqual(res_id, first_id)
+        # Ensure no new record was created
+        self.assertEqual(len(self.rows()), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
